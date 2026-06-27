@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+qdrant_data/
+chatbot.log
+.vscode/

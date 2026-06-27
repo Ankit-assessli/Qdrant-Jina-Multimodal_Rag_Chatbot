@@ -1,0 +1,88 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{geometry}
+\geometry{a4paper, margin=1in}
+
+\title{A Beginner's Guide to Building a Multimodal AI Chatbot\\ \large (Understanding Retrieval-Augmented Generation)}
+\author{Project Documentation}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Introduction: What is this Project?}
+Imagine you have a giant folder full of random files: text documents, pictures of your pets, and audio recordings of the ocean. If you asked a standard AI chatbot (like ChatGPT) a question about those specific files, it wouldn't know the answer because it has never seen your personal folder. 
+
+To solve this, we built a \textbf{Retrieval-Augmented Generation (RAG)} system. 
+RAG is like giving the AI an open-book test. Instead of forcing the AI to memorize everything, we give it a highly advanced search engine. When you ask a question, the search engine quickly ``retrieves'' the most relevant files from your folder and hands them to the AI, allowing the AI to ``generate'' a perfect, personalized answer.
+
+What makes this project special is that it is \textbf{Multimodal}. It doesn't just read text; it can hear audio and look at images!
+
+\section{The Core Technologies}
+To make this magic happen, we glued together four powerful tools:
+\begin{itemize}
+    \item \textbf{Vector Database (Qdrant):} A special kind of database that stores data not as text or files, but as mathematical coordinates (vectors).
+    \item \textbf{Embedding Model (Jina AI):} The ``translator'' that converts our images, text, and audio into those mathematical coordinates.
+    \item \textbf{Large Language Model / LLM (Google Gemini):} The ``brain'' of the chatbot that reads the retrieved files and talks to you like a human.
+    \item \textbf{Frontend (Gradio):} The website user interface where you type your questions and upload files.
+\end{itemize}
+
+\section{Step 1: The Ingestion Pipeline (Filling the Brain)}
+Before you can ask the chatbot questions, we have to teach it what your files actually are. This process is called \textbf{Ingestion}.
+
+\subsection{What is an Embedding?}
+Computers don't understand the concept of a ``cat.'' However, if we pass a picture of a cat to an AI Embedding Model (like Jina), the model spits out a massive list of numbers, like \texttt{[0.24, -0.89, 0.12...]}. These numbers represent a coordinate in a giant mathematical universe. 
+
+In this mathematical universe, the coordinate for a ``picture of a cat'' will be placed very close to the coordinate for the ``word cat.'' This is how the AI knows they are related!
+
+\subsection{Processing Different Modalities}
+During ingestion, we loop through every file in your folder:
+\begin{enumerate}
+    \item \textbf{Text Files:} We convert the text into a math coordinate and save it into the Qdrant database.
+    \item \textbf{Image Files:} We convert the pixels into a math coordinate and save it.
+    \item \textbf{Audio Files (The Hard Part!):} Audio is tricky. Sometimes, the math coordinate for a ``cat meowing audio'' doesn't align perfectly with the typed text ``cat meowing.'' To fix this, we used a clever trick called a \textbf{Dual-Vector Architecture}.
+\end{enumerate}
+
+\subsection{The Dual-Vector Solution for Audio}
+To make sure you can find your audio files by typing text, we do two things for every single \texttt{.mp3} file:
+\begin{itemize}
+    \item \textbf{Vector 1 (The Sound):} We turn the raw audio waves into a math coordinate.
+    \item \textbf{Vector 2 (The Description):} We ask the Gemini AI to listen to the audio and write a caption (e.g., ``A cat is meowing.''). Then, we turn that \textit{text caption} into a math coordinate!
+\end{itemize}
+We save BOTH coordinates into the database and link them to the same audio file. Now, if you upload an audio clip of a cat to search, it matches the sound coordinate. If you type the word ``cat,'' it perfectly matches the text coordinate!
+
+\section{Step 2: The Retrieval Pipeline (Searching)}
+When you type a question into the chatbot, the \textbf{Retrieval} phase begins.
+
+\subsection{Finding Nearest Neighbors}
+First, your typed question is turned into a math coordinate. Then, we ask the Qdrant database to find the 10 closest coordinates stored inside it. This is called a \textbf{Cosine Similarity Search}.
+
+By pulling the \texttt{Top 10} closest items, we ensure that if you ask for ``my pets,'' the database grabs both your cat image \textit{and} your dog image, instead of just stopping at the first one it finds.
+
+\subsection{Filtering out the Garbage}
+Sometimes, the database tries too hard to find 10 items, and it accidentally pulls up random junk (like a picture of the sea when you asked for a cat). To stop this, we added a \textbf{Strict Score Filter}. If a file's math score is lower than \texttt{0.35}, we immediately throw it in the trash so it doesn't confuse the AI later.
+
+\section{Step 3: The Generation Pipeline (Talking)}
+Finally, we take your original question, bundle it together with the Top 10 relevant files we just retrieved from the database, and hand the entire package over to \textbf{Google Gemini} (the ``brain'').
+
+\subsection{Preventing AI Hallucinations}
+AI models have vivid imaginations. If we give Gemini a picture of the sea (even by accident) and ask it to ``Analyze the media,'' Gemini might just start excitedly talking about the ocean, completely ignoring your actual question! This is called an AI \textbf{Hallucination}.
+
+To stop hallucinations, we gave Gemini very strict instructions (a technique called \textit{Prompt Engineering}). We told it:
+\begin{itemize}
+    \item ``Only talk about files that are actually relevant to the user's question.''
+    \item ``At the very end of your answer, you MUST print a strict list of the exact filenames you used, like this: \texttt{RELEVANT\_SOURCES: file1.jpg}.''
+\end{itemize}
+
+Once Gemini finishes talking, our Python code secretly reads that \texttt{RELEVANT\_SOURCES} list. We completely hide any images or audio clips on the website interface unless Gemini explicitly printed their name in that list. This completely squashes hallucinations and ensures the chatbot only shows you exactly what you asked for!
+
+\section{Conclusion}
+By combining mathematical embeddings (Jina), a smart database (Qdrant), and a powerful brain (Gemini), we successfully built an AI that can read, look, and listen to your personal files, answering your questions with extreme accuracy!
+
+\end{document}

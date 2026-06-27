@@ -1,0 +1,283 @@
+%% ============================================================================
+%% TECHNICAL REPORT: Advanced Representation Learning (4-page version)
+%% Author : Ankit Yadav
+%% ============================================================================
+
+\documentclass[12pt, a4paper]{article}
+
+%% -- Packages ----------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[top=2.2cm, bottom=2.2cm, left=2.2cm, right=2.2cm]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{parskip}
+\usepackage{microtype}
+\usepackage[
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!60!black
+]{hyperref}
+
+%% -- Title block -------------------------------------------------------------
+\title{\textbf{Advanced Representation Learning:\\
+Matryoshka Embeddings and Jina v5 Architecture}}
+\author{Ankit Yadav}
+\date{}
+
+%% ============================================================================
+\begin{document}
+\maketitle
+
+
+%% ============================================================================
+\section{Matryoshka Representation Learning (MRL)}
+\label{sec:mrl}
+
+Matryoshka Representation Learning is a training technique for embedding
+models (Kusupati et al., NeurIPS 2022).  Named after Russian nesting
+dolls, an MRL-trained model produces a 1024-d vector where every prefix
+(first 512, 256, 128, or 64 dimensions) is itself a valid, high-quality
+embedding.
+
+\subsection{Why MRL Is Needed}
+
+Standard models output fixed-size vectors.  Every application must store,
+compare, and load all dimensions---at billion scale with \texttt{float32},
+that is $\sim$4\,TB of RAM for 1024-d vectors.  Post-hoc reduction methods
+like PCA are applied \emph{after} training, so the model never learned to
+concentrate information into leading dimensions; loss is unpredictable.
+
+\subsection{Training Mechanism}
+
+During training, the full embedding is sliced into prefixes at predefined
+checkpoints $\mathcal{M} = \{32, 64, 128, 256, 512, 1024\}$.  A
+contrastive loss is computed at \emph{each} scale simultaneously:
+%
+\begin{equation}
+    \mathcal{L}_{\text{MRL}}
+    = \sum_{m \in \mathcal{M}} c_m \cdot
+      \mathcal{L}_{\text{contrastive}}\!\bigl(
+          \mathbf{e}_{1:m},\;
+          \mathbf{e}^{+}_{1:m},\;
+          \{\mathbf{e}^{-}_{1:m}\}
+      \bigr)
+\end{equation}
+%
+This forces a \textbf{coarse-to-fine} ordering: dimensions 1--32 carry
+the most critical semantics, 33--64 add refinement, and so on---similar
+to how a JPEG encodes coarse structure first.
+
+\subsection{Practical Impact}
+
+\begin{itemize}[nosep]
+    \item \textbf{Graceful degradation:} 1024-d $\rightarrow$ 256-d loses
+          $<$2\% recall; 1024-d $\rightarrow$ 64-d loses $\sim$10\%.
+    \item \textbf{No extra model:} Truncation is array slicing---no decoder
+          or projection head needed.
+    \item \textbf{Storage savings:} Going from 1024-d to 256-d saves
+          \textbf{75\%} of storage (4\,KB $\rightarrow$ 1\,KB per vector).
+\end{itemize}
+
+\begin{table}[h]
+    \centering
+    \small
+    \caption{Storage at different truncation points (\texttt{float32}).}
+    \begin{tabular}{@{} c c c c @{}}
+        \toprule
+        \textbf{Dims} & \textbf{Bytes/Vec} & \textbf{1M Vectors}
+            & \textbf{1B Vectors} \\
+        \midrule
+        1024 & 4,096 B & 4 GB  & 4 TB  \\
+         256 & 1,024 B & 1 GB  & 1 TB  \\
+          64 &   256 B & 256 MB & 256 GB \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Two-Stage Retrieval}
+
+MRL enables a production pattern: (1) search a RAM-resident HNSW index
+using truncated 256-d vectors for fast broad recall ($\sim$200 candidates),
+then (2) re-rank those candidates with full 1024-d vectors loaded from
+disk for precise scoring.  Result: near-perfect quality at a fraction
+of the RAM cost.
+
+
+%% ============================================================================
+\section{Jina v5 Text Small}
+\label{sec:jina_text}
+
+Jina v5 Text Small ($\sim$677M params, February 2026) is an open-weight
+text embedding model producing 1024-d vectors with MRL support.
+
+\begin{table}[h]
+    \centering
+    \small
+    \caption{Key specifications.}
+    \begin{tabular}{@{} l l @{}}
+        \toprule
+        Max Context     & 32,768 tokens \\
+        Languages       & 100+ (multilingual) \\
+        Licence         & Apache-2.0 \\
+        MTEB Eng v2     & 71.7 \\
+        Training        & Distillation + MRL \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Architecture}
+
+The pipeline is: \texttt{Tokeniser} $\rightarrow$ \texttt{Transformer
+Encoder} $\rightarrow$ \texttt{Mean Pooling} $\rightarrow$ \texttt{L2
+Normalisation} $\rightarrow$ 1024-d vector.
+
+\begin{itemize}[nosep]
+    \item \textbf{Distilled backbone:} A larger teacher model's knowledge
+          is compressed into this student, yielding better
+          quality-per-parameter than fine-tuning.  No LoRA adapters
+          (unlike v3)---one model, one set of weights.
+    \item \textbf{SentencePiece tokeniser:} $\sim$250K-token multilingual
+          vocabulary with subword segmentation.
+    \item \textbf{ALiBi positional encoding:} Replaces fixed positional
+          embeddings with a linear attention bias
+          ($\text{bias} = -\text{slope} \times |i-j|$).  Generalises to
+          sequence lengths far beyond training, enabling the 32K window.
+    \item \textbf{Hybrid attention:} Lower layers use sliding-window
+          attention (local, $O(n \!\times\! w)$); upper layers use full
+          global attention (long-range dependencies).
+    \item \textbf{Mean pooling:} Averages all non-padding hidden states,
+          outperforming CLS-token pooling empirically.
+    \item \textbf{L2 normalisation:} Makes cosine similarity equivalent
+          to dot product.
+\end{itemize}
+
+\subsection{32K Context Window}
+
+32K tokens $\approx$ 25,000 words $\approx$ 50 book pages.  This
+eliminates forced chunking of long documents, avoiding broken
+co-references, lost document themes, and complex overlap engineering.
+
+\subsection{MRL Quality Trade-off}
+
+\begin{table}[h]
+    \centering
+    \small
+    \caption{Retrieval quality at different truncation points.}
+    \begin{tabular}{@{} c c c @{}}
+        \toprule
+        \textbf{Dims} & \textbf{nDCG@10} & \textbf{Relative Quality} \\
+        \midrule
+        1024 & 0.717  & 100\% \\
+         256 & $\sim$0.700 & 97.6\% \\
+          64 & $\sim$0.620 & 86.5\% \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Task Prefixes}
+
+The model uses input prefixes to adapt to different tasks without separate
+adapters:
+\texttt{search\_query:}, \texttt{search\_document:},
+\texttt{classification:}, \texttt{clustering:},
+\texttt{text\_matching:}.
+
+
+%% ============================================================================
+\section{Jina v5 Omni Small}
+\label{sec:jina_omni}
+
+Jina v5 Omni Small ($\sim$1.6B params, May 2026) maps \textbf{text,
+images, audio, and video} into a single shared 1024-d vector space.
+Cross-modal retrieval (e.g., text query $\rightarrow$ image result)
+becomes a simple cosine search.
+
+\subsection{The GELATO Architecture}
+
+\textbf{GELATO} (Geometry-preserving Embeddings via Locked Aligned Towers)
+avoids training from scratch.  It freezes both the Jina v5 Text backbone
+and the modality-specific encoders, training only tiny projection layers
+($\sim$0.35\% of parameters):
+
+\begin{itemize}[nosep]
+    \item \textbf{Text path:} Identical to v5 Text Small---same tokeniser,
+          same weights, \emph{byte-identical} output.
+    \item \textbf{Vision path:} Qwen3.5 Vision Encoder (ViT, frozen)
+          $\rightarrow$ Visual Projector (LayerNorm $\rightarrow$
+          $2\!\times\!2$ spatial merge $\rightarrow$ FC $\rightarrow$ GELU
+          $\rightarrow$ FC) $\rightarrow$ frozen text backbone
+          $\rightarrow$ mean pool $\rightarrow$ 1024-d.
+    \item \textbf{Audio path:} Mel spectrogram $\rightarrow$ Qwen2.5-Omni
+          Audio Encoder (frozen, 1280-d output) $\rightarrow$ single FC
+          layer (1280 $\rightarrow$ 1024) $\rightarrow$ frozen text
+          backbone $\rightarrow$ 1024-d.
+\end{itemize}
+
+Freezing prevents catastrophic forgetting of text quality and preserves
+compatibility with existing indices---no re-embedding needed when upgrading
+from v5 Text to v5 Omni.
+
+\subsection{Cross-Modal Capabilities}
+
+The unified space enables:
+\begin{itemize}[nosep]
+    \item \textbf{Text $\rightarrow$ Image:} Natural language retrieves
+          matching photos without tags.
+    \item \textbf{Audio $\rightarrow$ Text:} A spoken question finds
+          relevant FAQ answers.
+    \item \textbf{Composite queries:} Vector arithmetic combines modalities
+          (e.g., $0.7 \cdot \mathbf{v}_{\text{image}} + 0.3 \cdot
+          \mathbf{v}_{\text{text}}$).
+\end{itemize}
+
+MRL truncation is preserved \emph{across modalities}---a 256-d text vector
+is comparable with a 256-d image vector.
+
+
+%% ============================================================================
+\section{Multimodal RAG Architecture Implementation}
+\label{sec:rag}
+
+The implemented Multimodal RAG pipeline leverages Jina v5 Omni Small, Qdrant Local, and Gemini 2.5 Flash to create a seamless end-to-end question answering system across text, images, and audio.
+
+\subsection{The Ingestion Pipeline: Dual-Vector Audio Representation}
+
+A fundamental challenge in unified multimodal spaces is the semantic gap between raw audio representations and textual queries (e.g., matching a ".mp3 of a cat meowing" to the text query "cat meowing audio"). To bridge this gap, the ingestion script employs a \textbf{Dual-Vector Architecture}:
+
+\begin{enumerate}[nosep]
+    \item \textbf{Text and Image Processing:} Text files are encoded directly using Jina Omni. Image pixels are Base64 encoded and similarly embedded into the 1024-d space.
+    \item \textbf{Audio Processing:} For each audio file, two separate embeddings are generated:
+    \begin{itemize}[nosep]
+        \item \textit{Acoustic Vector:} The raw Base64-encoded audio is passed to Jina Omni.
+        \item \textit{Semantic Vector:} The audio is passed to Gemini 2.5 Flash to generate a high-quality textual caption. This caption is then embedded by Jina.
+    \end{itemize}
+\end{enumerate}
+Both vectors are stored as independent points in Qdrant but carry identical JSON payload metadata (\texttt{source\_file}, \texttt{modality}), guaranteeing flawless retrieval whether the user searches by sound or by text.
+
+\subsection{The Retrieval Pipeline: Top-K and Thresholding}
+
+When a user submits a query (in any modality), it is converted into a query vector by Jina.
+
+\begin{itemize}[nosep]
+    \item \textbf{Expanded Recall:} Qdrant executes a Cosine Similarity search with \texttt{top\_k=10}. This expanded recall window ensures that queries matching multiple valid items (e.g., "show me my pets" retrieving both a dog and a cat) are not prematurely truncated.
+    \item \textbf{Garbage Filtering:} Jina's multi-dimensional space can occasionally assign weak similarity scores to loosely related background noise. To prevent context window pollution, all retrieved vectors undergo strict post-processing, dropping any item with a raw cosine similarity score below \textbf{0.35}.
+\end{itemize}
+
+\subsection{The Generation Pipeline: Hallucination Mitigation}
+
+The retrieved context is injected into a strict prompt template for Gemini 2.5 Flash. Large Language Models are prone to multimodal hallucinations (e.g., fabricating descriptions for irrelevant context images). To strictly prevent this:
+
+\begin{itemize}[nosep]
+    \item \textbf{LLM Verification:} Gemini is instructed to append a strict machine-parsable list at the very end of its response: \texttt{RELEVANT\_SOURCES: file1.jpg, file2.mp3}.
+    \item \textbf{Frontend Enforcement:} The Python application parses this exact string. Only media files explicitly verified by the LLM as relevant are rendered on the Gradio interface. If parsing fails, a rigorous fallback threshold (score $\geq 0.60$) acts as a secondary defense mechanism, entirely squashing hallucination artifacts.
+\end{itemize}
+
+%% ============================================================================
+\section{Conclusion}
+
+The combination of Jina v5 Omni's GELATO architecture and MRL properties establishes a highly capable foundation for multimodal AI. However, bridging the semantic gap between modalities in a production RAG system requires architectural interventions. By implementing a Dual-Vector strategy for complex audio, expanded threshold-gated retrieval, and strict post-generation parsing mechanisms, this project successfully transforms raw embedding models into a robust, hallucination-resistant, production-grade Multimodal Chatbot.
+
+\end{document}
